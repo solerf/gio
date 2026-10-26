@@ -1,0 +1,68 @@
+// The keys of the US international layout, us(intl), that
+// xkb_unix_test.go types, and a Compose key. The keymap is complete in
+// itself, so the test needs no xkeyboard-config files.
+xkb_keymap {
+	xkb_keycodes "test" {
+		minimum = 8;
+		maximum = 255;
+		<ESC> = 9;
+		<BKSP> = 22;
+		<TAB> = 23;
+		<RTRN> = 36;
+		<LEFT> = 113;
+		<DELE> = 119;
+		<AE06> = 15;
+		<AD03> = 26;
+		<AD09> = 32;
+		<AC01> = 38;
+		<AC03> = 40;
+		<AC11> = 48;
+		<TLDE> = 49;
+		<LFSH> = 50;
+		<SPCE> = 65;
+		<MENU> = 135;
+	};
+	xkb_types "test" {
+		type "ONE_LEVEL" {
+			modifiers = none;
+			level_name[Level1] = "Any";
+		};
+		type "TWO_LEVEL" {
+			modifiers = Shift;
+			map[Shift] = Level2;
+			level_name[Level1] = "Base";
+			level_name[Level2] = "Shift";
+		};
+		type "ALPHABETIC" {
+			modifiers = Shift + Lock;
+			map[Shift] = Level2;
+			map[Lock] = Level2;
+			level_name[Level1] = "Base";
+			level_name[Level2] = "Caps";
+		};
+	};
+	xkb_compat "test" {
+		interpret Shift_L {
+			action = SetMods(modifiers = Shift);
+		};
+	};
+	xkb_symbols "test" {
+		key <ESC> { [ Escape ] };
+		key <BKSP> { [ BackSpace ] };
+		key <TAB> { [ Tab ] };
+		key <RTRN> { [ Return ] };
+		key <LEFT> { [ Left ] };
+		key <DELE> { [ Delete ] };
+		key <AE06> { [ 6, dead_circumflex ] };
+		key <AD03> { [ e, E ] };
+		key <AD09> { [ o, O ] };
+		key <AC01> { [ a, A ] };
+		key <AC03> { [ d, D ] };
+		key <AC11> { [ dead_acute, dead_diaeresis ] };
+		key <TLDE> { [ dead_grave, dead_tilde ] };
+		key <LFSH> { [ Shift_L ] };
+		key <SPCE> { [ space ] };
+		key <MENU> { [ Multi_key ] };
+		modifier_map Shift { <LFSH> };
+	};
+};

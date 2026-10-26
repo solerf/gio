@@ -1,0 +1,12 @@
+# The sequences of the en_US.UTF-8 compose table that xkb_unix_test.go types.
+<dead_acute> <space>		: "'"	apostrophe
+<dead_acute> <dead_acute>	: "´"	acute
+<dead_acute> <e>		: "é"	eacute
+<dead_diaeresis> <space>	: "\""	quotedbl
+<dead_diaeresis> <o>		: "ö"	odiaeresis
+<dead_grave> <space>		: "`"	grave
+<dead_grave> <e>		: "è"	egrave
+<dead_tilde> <space>		: "~"	asciitilde
+<dead_circumflex> <space>	: "^"	asciicircum
+<dead_circumflex> <e>		: "ê"	ecircumflex
+<Multi_key> <a> <e>		: "æ"	ae

@@ -36,6 +36,10 @@ type Context struct {
 	compTable *C.struct_xkb_compose_table
 	compState *C.struct_xkb_compose_state
 	utf8Buf   []byte
+	// pending holds the keysyms fed to compState since the last
+	// completed or cancelled sequence, so that a cancelled sequence can
+	// still type them.
+	pending []C.xkb_keysym_t
 }
 
 const (
@@ -187,26 +191,36 @@ func (x *Context) DispatchKey(keyCode uint32, state key.State) (symbol uint32, e
 	C.xkb_compose_state_feed(x.compState, sym)
 	var str []byte
 	switch C.xkb_compose_state_get_status(x.compState) {
-	case C.XKB_COMPOSE_CANCELLED, C.XKB_COMPOSE_COMPOSING:
+	case C.XKB_COMPOSE_COMPOSING:
+		x.pending = append(x.pending, sym)
 		return
+	case C.XKB_COMPOSE_CANCELLED:
+		var before []byte
+		before, str = x.cancelText(kc, sym)
+		if len(before) > 0 {
+			// Ahead of the key's own event, so that a quote typed
+			// before Return lands before the new line.
+			events = append([]event.Event{key.EditEvent{Text: string(before)}}, events...)
+		}
 	case C.XKB_COMPOSE_COMPOSED:
-		size := C.xkb_compose_state_get_utf8(x.compState, (*C.char)(unsafe.Pointer(unsafe.SliceData(x.utf8Buf))), C.size_t(len(x.utf8Buf)))
-		if int(size) >= len(x.utf8Buf) {
-			x.utf8Buf = make([]byte, size+1)
-			size = C.xkb_compose_state_get_utf8(x.compState, (*C.char)(unsafe.Pointer(unsafe.SliceData(x.utf8Buf))), C.size_t(len(x.utf8Buf)))
-		}
-		C.xkb_compose_state_reset(x.compState)
-		str = x.utf8Buf[:size]
+		x.pending = x.pending[:0]
+		str = x.composedText()
 	case C.XKB_COMPOSE_NOTHING:
-		mod := x.Modifiers()
-		if mod&(key.ModCtrl|key.ModAlt|key.ModSuper) == 0 {
-			str = x.charsForKeycode(kc)
-		}
+		str = x.keyText(kc)
 	}
-	// Report only printable runes.
+	str = printable(str)
+	if state == key.Press && len(str) > 0 {
+		events = append(events, key.EditEvent{Text: string(str)})
+	}
+	return
+}
+
+// printable removes the runes of str that are not printable, such as the
+// "\b" of BackSpace, in place.
+func printable(str []byte) []byte {
 	var n int
 	for n < len(str) {
-		r, s := utf8.DecodeRune(str)
+		r, s := utf8.DecodeRune(str[n:])
 		if unicode.IsPrint(r) {
 			n += s
 		} else {
@@ -214,10 +228,99 @@ func (x *Context) DispatchKey(keyCode uint32, state key.State) (symbol uint32, e
 			str = str[:len(str)-s]
 		}
 	}
-	if state == key.Press && len(str) > 0 {
-		events = append(events, key.EditEvent{Text: string(str)})
+	return str
+}
+
+// composedText returns the text of the completed compose sequence and
+// starts a new one.
+func (x *Context) composedText() []byte {
+	size := C.xkb_compose_state_get_utf8(x.compState, (*C.char)(unsafe.Pointer(unsafe.SliceData(x.utf8Buf))), C.size_t(len(x.utf8Buf)))
+	if int(size) >= len(x.utf8Buf) {
+		x.utf8Buf = make([]byte, size+1)
+		size = C.xkb_compose_state_get_utf8(x.compState, (*C.char)(unsafe.Pointer(unsafe.SliceData(x.utf8Buf))), C.size_t(len(x.utf8Buf)))
 	}
-	return
+	C.xkb_compose_state_reset(x.compState)
+	return x.utf8Buf[:size]
+}
+
+// keyText returns the text typed by a key outside any compose sequence.
+// Shortcuts type nothing.
+func (x *Context) keyText(kc C.xkb_keycode_t) []byte {
+	if x.Modifiers()&(key.ModCtrl|key.ModAlt|key.ModSuper) != 0 {
+		return nil
+	}
+	return x.charsForKeycode(kc)
+}
+
+// cancelText returns the text typed by a key that broke off a compose
+// sequence: before goes ahead of the key's own key.Event, after follows
+// it. It types the pending keys followed by the key's own text, so that
+// a dead acute followed by d types "'d" rather than nothing, as GTK's
+// simple input method does for a printable key. A dead key that breaks
+// off a sequence starts a new one. A key without text of its own types
+// the pending keys before its event, so that a dead acute followed by
+// Return types "'" and then the new line, unless it is one that undoes
+// or abandons typing (dropsPending), which drops them.
+func (x *Context) cancelText(kc C.xkb_keycode_t, sym C.xkb_keysym_t) (before, after []byte) {
+	C.xkb_compose_state_reset(x.compState)
+	var text []byte
+	for _, p := range x.pending {
+		text = x.appendSpacing(text, p)
+	}
+	x.pending = x.pending[:0]
+	// Feed the breaking key again, as the first key of a new sequence.
+	C.xkb_compose_state_feed(x.compState, sym)
+	var own []byte
+	switch C.xkb_compose_state_get_status(x.compState) {
+	case C.XKB_COMPOSE_COMPOSING:
+		x.pending = append(x.pending, sym)
+		return nil, text
+	case C.XKB_COMPOSE_COMPOSED:
+		own = x.composedText()
+	default:
+		own = printable(x.keyText(kc))
+	}
+	switch {
+	case len(own) > 0:
+		return nil, append(text, own...)
+	case x.dropsPending(sym):
+		return nil, nil
+	default:
+		return printable(text), nil
+	}
+}
+
+// dropsPending reports whether sym, breaking off a compose sequence
+// without typing text, drops the pending keys rather than typing them:
+// BackSpace, Delete and Escape, and any key with Ctrl, Alt or Super
+// held (a shortcut).
+func (x *Context) dropsPending(sym C.xkb_keysym_t) bool {
+	switch sym {
+	case C.XKB_KEY_BackSpace, C.XKB_KEY_Delete, C.XKB_KEY_KP_Delete, C.XKB_KEY_Escape:
+		return true
+	}
+	return x.Modifiers()&(key.ModCtrl|key.ModAlt|key.ModSuper) != 0
+}
+
+// appendSpacing appends the text that sym types on its own. For a dead
+// key that is its spacing character, which the compose table gives as
+// the sequence of the key and a space (dead_acute and space compose "'"
+// in the en_US.UTF-8 table); for other keysyms it is their character, if
+// any. It leaves the compose state reset.
+func (x *Context) appendSpacing(dst []byte, sym C.xkb_keysym_t) []byte {
+	C.xkb_compose_state_feed(x.compState, sym)
+	C.xkb_compose_state_feed(x.compState, C.XKB_KEY_space)
+	if C.xkb_compose_state_get_status(x.compState) == C.XKB_COMPOSE_COMPOSED {
+		return append(dst, x.composedText()...)
+	}
+	C.xkb_compose_state_reset(x.compState)
+	// Seven bytes hold any UTF-8 encoding and its terminating NUL.
+	var buf [7]byte
+	n := C.xkb_keysym_to_utf8(sym, (*C.char)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)))
+	if n <= 1 {
+		return dst
+	}
+	return append(dst, buf[:n-1]...)
 }
 
 func (x *Context) charsForKeycode(keyCode C.xkb_keycode_t) []byte {
