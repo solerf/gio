@@ -433,6 +433,26 @@ void gio_viewSetHandle(CFTypeRef viewRef, uintptr_t handle) {
 		gio_onOpenURI((__bridge CFTypeRef)url.absoluteString);
 	}
 }
+// applicationShouldTerminate turns a quit (the Quit menu item, the
+// Dock's Quit, a logout) into a close of each Gio window, as its close
+// button would: the program hears a ClosingEvent, which it may abort
+// (to ask about unsaved work), and a DestroyEvent once the window is
+// gone, after which it exits on its own. Without it terminate: ends the
+// process at once and the program learns nothing. NSTerminateCancel
+// keeps AppKit from exiting by itself; with no Gio window left there is
+// nobody to ask, and the quit goes ahead.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+	BOOL closing = NO;
+	// A copy: a window that closes leaves [NSApp windows].
+	for (NSWindow *window in [[NSApp windows] copy]) {
+		if (![window.contentView isKindOfClass:[GioView class]]) {
+			continue;
+		}
+		closing = YES;
+		[window performClose:nil];
+	}
+	return closing ? NSTerminateCancel : NSTerminateNow;
+}
 @end
 
 void gio_main() {
