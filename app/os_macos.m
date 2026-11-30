@@ -438,20 +438,54 @@ void gio_viewSetHandle(CFTypeRef viewRef, uintptr_t handle) {
 // button would: the program hears a ClosingEvent, which it may abort
 // (to ask about unsaved work), and a DestroyEvent once the window is
 // gone, after which it exits on its own. Without it terminate: ends the
-// process at once and the program learns nothing. NSTerminateCancel
-// keeps AppKit from exiting by itself; with no Gio window left there is
-// nobody to ask, and the quit goes ahead.
+// process at once and the program learns nothing.
+//
+// The reply says how the quit went. With no Gio window there is nobody
+// to ask, and the quit goes ahead. When the program aborted a window's
+// close, the quit is cancelled: a logout or a shutdown stops there, as
+// the user has something to answer first. Otherwise every Gio window
+// closed and the quit goes on, NSTerminateLater: the program ends the
+// process itself once it has handled its DestroyEvents, and that ends
+// the quit, a logout's or a shutdown's included (a program that keeps
+// running after its last DestroyEvent leaves the quit pending, and a
+// logout waits on it). NSTerminateCancel there would cancel a logout
+// the program agreed to, and
+// replyToApplicationShouldTerminate:YES, which makes AppKit call exit()
+// at once, would cut short what the program does on its DestroyEvent
+// (saving its state, stopping the processes it started).
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
 	BOOL closing = NO;
-	// A copy: a window that closes leaves [NSApp windows].
-	for (NSWindow *window in [[NSApp windows] copy]) {
-		if (![window.contentView isKindOfClass:[GioView class]]) {
-			continue;
+	BOOL aborted = NO;
+	// The pool frees the closed windows, and their GioViews, before the
+	// reply: the view's dealloc is what sends the DestroyEvent. Without
+	// it they would wait for the current event to end (the autoreleased
+	// [NSApp windows], a closed window's release "after the current
+	// event"), which NSTerminateLater never lets happen: terminate: runs
+	// its modal loop inside that event, and the program, never hearing
+	// its DestroyEvent, would never exit.
+	@autoreleasepool {
+		// A copy: a window that closes leaves [NSApp windows].
+		for (NSWindow *window in [[NSApp windows] copy]) {
+			if (![window.contentView isKindOfClass:[GioView class]]) {
+				continue;
+			}
+			closing = YES;
+			// What performClose: does, but with the program's answer in
+			// hand: the ClosingEvent is delivered, and its Abort seen,
+			// before windowShouldClose: returns. Unlike performClose:, a
+			// window with no close button is closed too: a quit closes
+			// every window.
+			if (![globalWindowDel windowShouldClose:window]) {
+				aborted = YES;
+				continue;
+			}
+			[window close];
 		}
-		closing = YES;
-		[window performClose:nil];
 	}
-	return closing ? NSTerminateCancel : NSTerminateNow;
+	if (!closing) {
+		return NSTerminateNow;
+	}
+	return aborted ? NSTerminateCancel : NSTerminateLater;
 }
 @end
 
