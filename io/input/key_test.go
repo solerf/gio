@@ -3,7 +3,11 @@
 package input
 
 import (
+	"fmt"
 	"image"
+	"math/rand/v2"
+	"slices"
+	"sort"
 	"testing"
 
 	"gioui.org/f32"
@@ -328,5 +332,133 @@ func assertKeyboard(t *testing.T, router *Router, expected TextInputState) {
 	t.Helper()
 	if got := router.state().state; got != expected {
 		t.Errorf("expected %v keyboard, got %v", expected, got)
+	}
+}
+
+// focusLayout returns a key queue holding a focusable entry per
+// rectangle, in that order, tagged by its index, and the handlers its
+// updateFocusLayout writes to.
+func focusLayout(rects []image.Rectangle) (*keyQueue, map[event.Tag]*handler) {
+	q := new(keyQueue)
+	handlers := make(map[event.Tag]*handler, len(rects))
+	for i, r := range rects {
+		handlers[i] = new(handler)
+		q.dirOrder = append(q.dirOrder, dirFocusEntry{tag: i, bounds: r})
+	}
+	return q, handlers
+}
+
+// sliceStableFocusLayout is updateFocusLayout's ordering as it was with
+// sort.SliceStable: the model the allocation-free sort must agree with.
+func sliceStableFocusLayout(order []dirFocusEntry) {
+	sort.SliceStable(order, func(i, j int) bool {
+		return order[i].bounds.Min.Y < order[j].bounds.Min.Y
+	})
+	row := 0
+	for len(order) > 0 {
+		order[0].row = row
+		bottom := order[0].bounds.Max.Y
+		end := 1
+		for ; end < len(order); end++ {
+			h := &order[end]
+			if (h.bounds.Min.Y+h.bounds.Max.Y)/2 > bottom {
+				break
+			}
+			h.row = row
+		}
+		sort.SliceStable(order[:end], func(i, j int) bool {
+			return order[i].bounds.Min.X < order[j].bounds.Min.X
+		})
+		order = order[end:]
+		row++
+	}
+}
+
+type focusLayoutTest struct {
+	name  string
+	rects []image.Rectangle
+}
+
+func TestFocusLayoutOrder(t *testing.T) {
+	tests := []focusLayoutTest{
+		{"empty", nil},
+		{"one", []image.Rectangle{image.Rect(0, 0, 10, 10)}},
+		{"one row, right to left", []image.Rectangle{
+			image.Rect(40, 0, 50, 10),
+			image.Rect(20, 0, 30, 10),
+			image.Rect(0, 0, 10, 10),
+		}},
+		{"equal keys keep their order", []image.Rectangle{
+			image.Rect(0, 20, 10, 30),
+			image.Rect(0, 0, 10, 10),
+			image.Rect(0, 20, 10, 30),
+			image.Rect(0, 0, 10, 10),
+			image.Rect(0, 0, 10, 10),
+		}},
+		{"rows bottom up", []image.Rectangle{
+			image.Rect(10, 60, 50, 100),
+			image.Rect(20, 26, 60, 80),
+			image.Rect(50, 20, 100, 80),
+			image.Rect(10, 10, 50, 50),
+		}},
+	}
+	// Rectangles on a small grid, with a fixed seed: ties in y and in x,
+	// and rows of every length.
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for n := range 20 {
+		var rects []image.Rectangle
+		for range n * 5 {
+			x, y := rnd.IntN(8)*10, rnd.IntN(8)*10
+			rects = append(rects, image.Rect(x, y, x+10+rnd.IntN(3)*10, y+10+rnd.IntN(3)*10))
+		}
+		tests = append(tests, focusLayoutTest{fmt.Sprintf("random %d", len(rects)), rects})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q, handlers := focusLayout(tt.rects)
+			want := slices.Clone(q.dirOrder)
+			sliceStableFocusLayout(want)
+			q.updateFocusLayout(handlers)
+			if !slices.Equal(q.dirOrder, want) {
+				t.Errorf("order:\n got %v\nwant %v", q.dirOrder, want)
+			}
+			for i, e := range q.dirOrder {
+				if got := handlers[e.tag].key.dirOrder; got != i {
+					t.Errorf("entry %v: dirOrder %d, want %d", e.tag, got, i)
+				}
+			}
+		})
+	}
+}
+
+// focusGrid is a layout of several rows of focusable entries, each row
+// holding more than one, so that every sort in updateFocusLayout has
+// work to do.
+func focusGrid() []image.Rectangle {
+	var rects []image.Rectangle
+	for y := 3; y >= 0; y-- {
+		for x := range 4 {
+			rects = append(rects, image.Rect(x*10, y*10, x*10+10, y*10+10))
+		}
+	}
+	return rects
+}
+
+// TestFocusLayoutAllocs guards the per-frame focus layout against
+// allocating: sort.SliceStable allocated twice per sort, through its
+// reflection-based swapper.
+func TestFocusLayoutAllocs(t *testing.T) {
+	q, handlers := focusLayout(focusGrid())
+	allocs := testing.AllocsPerRun(100, func() { q.updateFocusLayout(handlers) })
+	if allocs != 0 {
+		t.Errorf("updateFocusLayout: %v allocations, want 0", allocs)
+	}
+}
+
+func BenchmarkFocusLayout(b *testing.B) {
+	q, handlers := focusLayout(focusGrid())
+	b.ReportAllocs()
+	for b.Loop() {
+		q.updateFocusLayout(handlers)
 	}
 }
